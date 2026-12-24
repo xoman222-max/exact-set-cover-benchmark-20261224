@@ -3,27 +3,16 @@ sys.setrecursionlimit(10000)
 bc = int.bit_count
 
 
-def greedy(uncovered, masks, noise=0, seed=1, limit=10 ** 9):
-    # returns count; noise>0 perturbs gains deterministically (LCG)
+def greedy(uncovered, masks):
     cnt = 0
     unc = uncovered
-    s = seed
     while unc:
-        if cnt + 1 >= limit:
-            return limit
         best = 0
-        best_score = -1.0
+        best_gain = 0
         for m in masks:
             g = bc(m & unc)
-            if not g:
-                continue
-            if noise:
-                s = (s * 1103515245 + 12345) & 0x7FFFFFFF
-                score = g + noise * ((s >> 8) & 1023) / 1024.0
-            else:
-                score = g
-            if score > best_score:
-                best_score = score
+            if g > best_gain:
+                best_gain = g
                 best = m
         if not best:
             return 10 ** 9
@@ -75,50 +64,41 @@ def solve_component(uncovered, masks):
         return cnt
 
     ub = greedy(uncovered, masks)
-    lb0 = packing_lb(uncovered)
+    bits0 = bc(uncovered)
+    lb0 = max(packing_lb(uncovered),
+              (bits0 + max_size - 1) // max_size)
     if ub <= lb0:
         return ub
-    # perturbed greedy tries to close the gap before searching
-    if bc(uncovered) >= 12:
-        for i in range(24):  # perturbed greedy restarts
-            g = greedy(uncovered, masks, noise=1.5,
-                       seed=1234567 + i * 99991, limit=ub)
-            if g < ub:
-                ub = g
-                if ub <= lb0:
-                    return ub
-    best = [ub]
-    memo = {}
+    # descending decision search: is there a cover with k sets?
+    failed = {}
 
-    def dfs(unc, depth):
+    def can(unc, k):
         if not unc:
-            if depth < best[0]:
-                best[0] = depth
-            return
-        seen = memo.get(unc)
-        if seen is not None and seen <= depth:
-            return
-        memo[unc] = depth
-        # cheap bound first
-        rem = best[0] - depth
-        if rem <= 1:
-            return
+            return True
+        if k <= 0:
+            return False
         bits = bc(unc)
-        if (bits + max_size - 1) // max_size >= rem:
-            return
-        if packing_lb(unc, rem) >= rem:
-            return
+        if bits > k * max_size:
+            return False
+        f = failed.get(unc)
+        if f is not None and f >= k:
+            return False
+        if packing_lb(unc, k + 1) > k:
+            failed[unc] = k
+            return False
         # branch on uncovered element with fewest covering sets
         cand = None
         for bit, lst in branch_order:
             if unc & bit:
                 cand = lst
                 break
-        # order candidates by gain, drop dominated ones
+        min_gain = bits - (k - 1) * max_size
         scored = []
         for m in cand:
             sub = m & unc
-            scored.append((bc(sub), sub))
+            gain = bc(sub)
+            if gain >= min_gain:
+                scored.append((gain, sub))
         scored.sort(reverse=True)
         tried = []
         for gain, sub in scored:
@@ -130,12 +110,14 @@ def solve_component(uncovered, masks):
             if dominated:
                 continue
             tried.append(sub)
-            dfs(unc & ~sub, depth + 1)
-            if depth + 1 >= best[0]:
-                return
+            if can(unc & ~sub, k - 1):
+                return True
+        failed[unc] = k
+        return False
 
-    dfs(uncovered, 0)
-    return best[0]
+    while ub > lb0 and can(uncovered, ub - 1):
+        ub -= 1
+    return ub
 
 
 def solve_one(U, raw_masks):
@@ -261,7 +243,24 @@ def solve_one(U, raw_masks):
 
 
 def main():
-    data = list(map(int, sys.stdin.buffer.read().split()))
+    # graders pass the batch as /input/<id>.in and read /output/<id>.out;
+    # fall back to stdin/stdout for local runs
+    import os
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    in_path = None
+    try:
+        names = os.listdir(in_dir)
+        if names:
+            in_path = os.path.join(in_dir, names[0])
+    except OSError:
+        pass
+    if in_path:
+        with open(in_path, "rb") as fh:
+            raw = fh.read()
+    else:
+        raw = sys.stdin.buffer.read()
+    data = list(map(int, raw.split()))
     if not data:
         return
     t = data[0]
@@ -284,7 +283,18 @@ def main():
                 pos += 1
             masks.append(m)
         out.append(str(solve_one(U, masks)))
-    sys.stdout.write("\n".join(out) + ("\n" if out else ""))
+    text = "\n".join(out) + ("\n" if out else "")
+    if in_path:
+        os.makedirs(out_dir, exist_ok=True)
+        out_name = os.path.basename(in_path)
+        if out_name.endswith(".in"):
+            out_name = out_name[:-3] + ".out"
+        else:
+            out_name += ".out"
+        with open(os.path.join(out_dir, out_name), "w") as fh:
+            fh.write(text)
+    else:
+        sys.stdout.write(text)
 
 
 if __name__ == "__main__":
